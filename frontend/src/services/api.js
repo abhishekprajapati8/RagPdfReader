@@ -17,10 +17,37 @@ export async function getDocuments() {
   return response.data;
 }
 
+// One browser ID plus the document ID, so each PDF has its own conversation.
+export function getSessionId(documentId) {
+  let id = localStorage.getItem("docmind_session");
+  if (!id) {
+    id = crypto.randomUUID();
+    localStorage.setItem("docmind_session", id);
+  }
+  return documentId ? `${id}-${documentId}` : id;
+}
+
+export function newSession() {
+  const id = crypto.randomUUID();
+  localStorage.setItem("docmind_session", id);
+  return id;
+}
+
 export async function askQuestion(question, documentId) {
   const response = await api.post("/chat", {
     question,
     document_id: documentId || null,
+    session_id: getSessionId(documentId),
   });
+  return response.data;
+}
+
+export async function fetchHistory(documentId) {
+  const response = await api.get(`/chat/history/${getSessionId(documentId)}`);
+  return response.data; // { success: true, data: { messages: [...] } }
+}
+
+export async function clearHistory(documentId) {
+  const response = await api.delete(`/chat/history/${getSessionId(documentId)}`);
   return response.data;
 }

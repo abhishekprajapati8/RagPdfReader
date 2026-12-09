@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { FileText, Upload, Send, Bot, User, Loader2 } from "lucide-react";
-import { uploadPdf, getDocuments, askQuestion } from "./services/api";
+import ReactMarkdown from "react-markdown";
+import {
+  uploadPdf,
+  getDocuments,
+  askQuestion,
+  fetchHistory,
+  clearHistory,
+} from "./services/api";
 
 function App() {
   const [documents, setDocuments] = useState([]);
@@ -10,11 +17,18 @@ function App() {
   const [uploading, setUploading] = useState(false);
   const [asking, setAsking] = useState(false);
   const fileInput = useRef(null);
+  const bottomRef = useRef(null);
 
   async function loadDocuments() {
     try {
       const result = await getDocuments();
-      setDocuments(result.data || []);
+      const docs = result.data || [];
+      setDocuments(docs);
+
+      // Reopen the PDF that was selected before the refresh
+      const savedId = localStorage.getItem("docmind_selected_doc");
+      const saved = docs.find((d) => String(d.id) === savedId);
+      if (saved) setSelectedDocument(saved);
     } catch (error) {
       console.error(error);
     }
@@ -23,6 +37,37 @@ function App() {
   useEffect(() => {
     loadDocuments();
   }, []);
+
+  // Remember which PDF is open
+  useEffect(() => {
+    if (selectedDocument?.id) {
+      localStorage.setItem("docmind_selected_doc", String(selectedDocument.id));
+    }
+  }, [selectedDocument?.id]);
+
+  // Load this PDF's saved conversation from Redis
+  useEffect(() => {
+    if (!selectedDocument) {
+      setMessages([]);
+      return;
+    }
+    let cancelled = false;
+    fetchHistory(selectedDocument.id)
+      .then((res) => {
+        if (!cancelled) setMessages(res.data?.messages || []);
+      })
+      .catch(() => {
+        if (!cancelled) setMessages([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDocument?.id]);
+
+  // Scroll to the newest message
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, asking]);
 
   async function handleUpload(event) {
     const file = event.target.files[0];
@@ -33,7 +78,6 @@ function App() {
       const result = await uploadPdf(file);
       setDocuments((current) => [...current, result.data]);
       setSelectedDocument(result.data);
-      setMessages([]);
     } catch (error) {
       alert(error.response?.data?.detail || "Upload failed");
     } finally {
@@ -55,10 +99,7 @@ function App() {
     setAsking(true);
 
     try {
-      const result = await askQuestion(
-        currentQuestion,
-        selectedDocument?.id
-      );
+      const result = await askQuestion(currentQuestion, selectedDocument?.id);
 
       setMessages((current) => [
         ...current,
@@ -79,6 +120,16 @@ function App() {
     } finally {
       setAsking(false);
     }
+  }
+
+  async function handleClear() {
+    if (!selectedDocument) return;
+    try {
+      await clearHistory(selectedDocument.id);
+    } catch (error) {
+      console.error(error);
+    }
+    setMessages([]);
   }
 
   function handleKeyDown(event) {
@@ -106,7 +157,11 @@ function App() {
           disabled={uploading}
           className="w-full flex items-center justify-center gap-2 rounded-xl bg-indigo-500 hover:bg-indigo-600 disabled:opacity-60 px-4 py-3 font-medium"
         >
-          {uploading ? <Loader2 className="animate-spin" size={18} /> : <Upload size={18} />}
+          {uploading ? (
+            <Loader2 className="animate-spin" size={18} />
+          ) : (
+            <Upload size={18} />
+          )}
           {uploading ? "Processing..." : "Upload PDF"}
         </button>
 
@@ -127,10 +182,7 @@ function App() {
             {documents.map((document) => (
               <button
                 key={document.id}
-                onClick={() => {
-                  setSelectedDocument(document);
-                  setMessages([]);
-                }}
+                onClick={() => setSelectedDocument(document)}
                 className={`w-full text-left flex gap-3 items-center rounded-xl px-3 py-3 ${
                   selectedDocument?.id === document.id
                     ? "bg-slate-800"
@@ -150,7 +202,7 @@ function App() {
       </aside>
 
       <main className="flex-1 flex flex-col min-w-0">
-        <header className="h-16 border-b bg-white flex items-center px-8">
+        <header className="h-16 border-b bg-white flex items-center justify-between px-8">
           <div>
             <h2 className="font-semibold">
               {selectedDocument ? selectedDocument.filename : "AI PDF Workspace"}
@@ -161,6 +213,15 @@ function App() {
                 : "Upload a PDF to start"}
             </p>
           </div>
+
+          {messages.length > 0 && (
+            <button
+              onClick={handleClear}
+              className="text-sm text-slate-500 hover:text-slate-900 border rounded-lg px-3 py-1.5"
+            >
+              Clear chat
+            </button>
+          )}
         </header>
 
         <section className="flex-1 overflow-y-auto p-8">
@@ -198,10 +259,13 @@ function App() {
                       : "bg-white border shadow-sm"
                   }`}
                 >
-                  <div className="whitespace-pre-wrap leading-7">
-                    {message.content}
-                  </div>
-
+                <div className="leading-7 [&_p]:mb-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_strong]:font-semibold">
+                  {message.role === "assistant" ? (
+                    <ReactMarkdown>{message.content}</ReactMarkdown>
+                  ) : (
+                    <span className="whitespace-pre-wrap">{message.content}</span>
+                  )}
+                </div>
                   {message.sources?.length > 0 && (
                     <div className="mt-4 pt-3 border-t text-xs">
                       <p className="font-semibold mb-2">Sources</p>
@@ -232,6 +296,8 @@ function App() {
                 </div>
               </div>
             )}
+
+            <div ref={bottomRef} />
           </div>
         </section>
 
